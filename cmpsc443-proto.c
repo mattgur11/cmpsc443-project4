@@ -444,36 +444,32 @@ int client_authenticate( int sock, unsigned char **session_key )
 	char outblock[MAX_BLOCK_SIZE];
 	EVP_PKEY *pubkey = NULL;
 	int len;
-	unsigned int outlen;
+	unsigned char *key = NULL;  // Declare key here
 
 	// 1. Send CLIENT_INIT_EXCHANGE to server
 	printf("Client: Initiating key exchange...\n");
 	hdr.msgtype = CLIENT_INIT_EXCHANGE;
 	hdr.length = 0;
 	send_message(sock, &hdr, NULL);
-
-	// TODO
 	
 	// 2. using server's public key, receive SERVER_INIT_RESPONSE
 	wait_message(sock, &hdr, block, SERVER_INIT_RESPONSE);
 	
 	// extract the server's public key
-	public_key_extraction = extract_public_key(block, hdr.length, &pub_key);
-	if (public_key_extraction == -1) { // if failed to extract key
-	  return -1;
+	if (extract_public_key(block, hdr.length, &pubkey) != 0) { // if failed to extract key
+		return -1;
 	}
 	
 	// 3. generate the symmetric session key
-	session_key = (unsigned char *)malloc(KEYSIZE);
-	bytes = generate_pseudorandom_bytes(key, KEYSIZE);
-	if (bytes != 0) { // if failed to generate bytes
-	  return -1;
+	key = (unsigned char *)malloc(KEYSIZE);
+	if (generate_pseudorandom_bytes(key, KEYSIZE) != 0) { // if failed to generate bytes
+		return -1;
 	}
 	
 	// 4. encrypt the symmetric key, then send the message
-	len = seal_symmetric_key(key, KEYSIZE, pubkey_outblock);
-	if (len == -1) { // if encryption failed
-	  return -1;
+	len = seal_symmetric_key(key, KEYSIZE, pubkey, outblock);
+	if (len <= 0) { // if encryption failed
+		return -1;
 	}
 	
 	hdr.msgtype = CLIENT_INIT_ACK;
@@ -734,48 +730,45 @@ int server_protocol( int sock, char *pubfile, EVP_PKEY *privkey, unsigned char *
 	char outblock[MAX_BLOCK_SIZE];
 	unsigned char *pubkey_buf = NULL;
 	unsigned int pubkey_len;
-	unsigned int outlen;
+	FILE *fptr;  // Declare file pointer
+	unsigned char *key = NULL;  // Declare key
 
 	// 1. Wait for CLIENT_INIT_EXCHANGE
 	wait_message(sock, &hdr, block, CLIENT_INIT_EXCHANGE);
 	printf("Server: Received key exchange initiation from client.\n");
-
-	// TODO
 	
 	// 2. read server's public key, then send it to the client
-	file_pointer = fopen(pubfile, "r");
-	if (file_pointer == NULL) { // error opening file
-	  return -1;
+	fptr = fopen(pubfile, "r");
+	if (fptr == NULL) { // error opening file
+		return -1;
 	}
 	
 	// get the file size
 	fseek(fptr, 0, SEEK_END);
-	publickey_len = ftell(file_pointer);
-	rewind(file_pointer);
+	pubkey_len = ftell(fptr);
+	rewind(fptr);
 	
 	// read the public key data
-	publickey_data = (unsigned char *)malloc(publickey_len);
-	data_read = fread(publickey_data, 1, publickey_len, file_pointer);
-	if (data_read != publickey_len) {
-	  fclose(file_pointer);
-	  return -1;
+	pubkey_buf = (unsigned char *)malloc(pubkey_len);
+	if (fread(pubkey_buf, 1, pubkey_len, fptr) != pubkey_len) {
+		fclose(fptr);
+		return -1;
 	}
 	
-	fclose (file_pointer);
+	fclose(fptr);
 	
 	// send a SERVER_INIT_RESPONSE message along with the public key
 	hdr.msgtype = SERVER_INIT_RESPONSE;
-	hdr.length = publickey_len;
-	memcpy(outblock, publickey_data, publickey_len);
+	hdr.length = pubkey_len;
+	memcpy(outblock, pubkey_buf, pubkey_len);
 	send_message(sock, &hdr, outblock);
 	
 	// 3. wait for the CLIENT_INIT_ACK message along with the encrypted session key
 	wait_message(sock, &hdr, block, CLIENT_INIT_ACK);
 	
 	// 4. decrypt the session key using the private key
-	decrypted_session_key = unseal_symmetric_key(block, hdr.length, privkey, &key);
-	if (decrypted_session_key == -1) { // if failed to decrypt session key
-	  return -1;
+	if (unseal_symmetric_key(block, hdr.length, privkey, &key) != 0) { // if failed to decrypt session key
+		return -1;
 	}
 	
 	// 5. send a SERVER_INIT_ACK message
